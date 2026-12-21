@@ -278,6 +278,7 @@ input:focus,select:focus{outline:2px solid var(--accent);outline-offset:0}
 </dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
+<script src="drive-sync.js"></script>
 <script>
 (() => {
 'use strict';
@@ -849,7 +850,7 @@ function renderHabitos() {
 }
 
 function renderRespaldo() {
-  const lb = state.meta.lastBackup, c = syncCfg(), on = syncOn(), d = syncDraft();
+  const lb = state.meta.lastBackup, c = syncCfg(), on = syncOn(), d = sync.fieldValues();
   const dot = on ? (syncState.ok === false ? 'bad' : 'on') : '';
   const msg = `<p class="msg ${syncState.ok === false ? 'bad' : syncState.ok ? 'good' : ''}" id="syncMsg">${esc(syncState.msg || (on ? (c.last ? 'Última sincronización: ' + fmtStamp(c.last) + '.' : 'Conectado.') : ''))}</p>`;
   const driveCard = on
@@ -864,9 +865,9 @@ function renderRespaldo() {
         <div class="kv"><span>Google Drive</span><b><i class="dot"></i>Sin conectar</b></div>
         <p class="hint" style="font-size:14px">Conecta tu Drive para tener los mismos hábitos en tu iPhone y en tu compu, con respaldo automático todos los días.</p>
         <label for="syncUrl">URL de tu script</label>
-        <input id="syncUrl" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(d.url != null ? d.url : c.url || '')}">
+        <input id="syncUrl" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(d.url)}">
         <label for="syncKeyIn">Clave</label>
-        <input id="syncKeyIn" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="La que te dio crearClave" value="${esc(d.key != null ? d.key : c.key || '')}">
+        <input id="syncKeyIn" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="La que te dio crearClave" value="${esc(d.key)}">
         ${msg}
         <button class="btn" data-a="syncConnect">Conectar mi Drive</button>
         <button class="btn ghost" data-a="copyScript">Copiar el código del script</button>
@@ -1069,45 +1070,21 @@ $('#fDelete').addEventListener('click', () => {
   save(); dlg.close(); render(); toast('Hábito eliminado');
 });
 
-/* ---------- Sincronización con tu Google Drive (Apps Script) ---------- */
+/* ---------- Sincronización con tu Google Drive (Apps Script) ----------
+ * El ciclo de sincronizar, los campos de URL y clave y los mensajes vienen de drive-sync.js,
+ * el bloque común de tus apps. Aquí solo queda lo propio de Hábitos: cómo se juntan
+ * dos versiones y el resumen para Claude que viaja en el archivo de Drive.
+ */
 const SYNC_KEY = 'habitos.sync';
-const SYNC_URL_RE = /^https:\/\/script\.google\.com\/(a\/[^/\s]+\/)?macros\/s\/[\w-]+\/exec$/;
-const GS_CODE = "/**\n * Respaldo en Google Drive para tu app \"Hábitos\".\n * Guarda tus hábitos en un archivo JSON de tu propio Drive (habitos-datos.json)\n * y, una vez al día, una copia del día anterior (habitos-datos-dia-anterior.json).\n * Solo responde si la app le manda tu clave secreta (propiedad SYNC_KEY).\n *\n * Primera vez: ejecuta crearClave() y copia la clave que aparece en el registro.\n */\nconst FILE_NAME = 'habitos-datos.json';\nconst BACKUP_NAME = 'habitos-datos-dia-anterior.json';\n\nfunction crearClave() {\n  const props = PropertiesService.getScriptProperties();\n  let key = props.getProperty('SYNC_KEY');\n  if (key) {\n    Logger.log('Ya tienes una clave. Úsala tal cual en la app: ' + key);\n    return;\n  }\n  key = (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, '');\n  props.setProperty('SYNC_KEY', key);\n  Logger.log('Tu clave (pégala en la app, en Respaldo): ' + key);\n}\n\nfunction doPost(e) {\n  let req;\n  try { req = JSON.parse(e.postData.contents); } catch (err) { return reply_({ok: false, error: 'bad_request'}); }\n  const props = PropertiesService.getScriptProperties();\n  const secret = props.getProperty('SYNC_KEY');\n  if (!secret) return reply_({ok: false, error: 'no_key_set'});\n  if (!req || req.key !== secret) return reply_({ok: false, error: 'bad_key'});\n\n  if (req.action === 'get') {\n    const file = getFile_('FILE_ID', FILE_NAME, false);\n    return reply_({ok: true, data: file ? read_(file) : null});\n  }\n\n  if (req.action === 'put') {\n    if (!req.data || typeof req.data !== 'object') return reply_({ok: false, error: 'bad_request'});\n    const lock = LockService.getScriptLock();\n    lock.waitLock(20000);\n    try {\n      const file = getFile_('FILE_ID', FILE_NAME, true);\n      const current = read_(file);\n      const curAt = current && current.savedAt ? current.savedAt : 0;\n      // Si otro dispositivo guardó mientras tanto, la app vuelve a leer, junta los cambios y reintenta.\n      if (!req.force && curAt && curAt !== (req.base || 0) && curAt !== req.savedAt) {\n        return reply_({ok: false, conflict: true, remoteSavedAt: curAt});\n      }\n      // Una vez al día guarda la versión anterior en un segundo archivo, por si acaso.\n      const day = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');\n      if (current && props.getProperty('BACKUP_DAY') !== day) {\n        getFile_('BACKUP_ID', BACKUP_NAME, true).setContent(JSON.stringify(current));\n        props.setProperty('BACKUP_DAY', day);\n      }\n      file.setContent(JSON.stringify(req.data));\n      return reply_({ok: true, savedAt: req.data.savedAt || 0});\n    } finally {\n      lock.releaseLock();\n    }\n  }\n  return reply_({ok: false, error: 'bad_request'});\n}\n\nfunction doGet() {\n  return reply_({ok: true, app: 'habitos-sync'});\n}\n\nfunction getFile_(prop, name, create) {\n  const props = PropertiesService.getScriptProperties();\n  const id = props.getProperty(prop);\n  if (id) {\n    try { const f = DriveApp.getFileById(id); if (!f.isTrashed()) return f; } catch (err) {}\n  }\n  if (!create) return null;\n  const f = DriveApp.createFile(name, 'null', MimeType.PLAIN_TEXT);\n  props.setProperty(prop, f.getId());\n  return f;\n}\n\nfunction read_(file) {\n  try {\n    const d = JSON.parse(file.getBlob().getDataAsString() || 'null');\n    return d && typeof d === 'object' && d.version ? d : null;\n  } catch (err) {\n    return null;\n  }\n}\n\nfunction reply_(obj) {\n  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);\n}\n";
-function syncCfg() { try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch (e) { return {}; } }
-function setSyncCfg(c) { try { localStorage.setItem(SYNC_KEY, JSON.stringify(c)); } catch (e) {} }
-function syncOn() { const c = syncCfg(); return !!(c.url && c.key); }
-// Lo que vas pegando en URL y clave se guarda aparte mientras conectas, para que no se borre
-// si sales a copiar el otro dato y la pantalla se vuelve a dibujar al regresar.
 const SYNC_DRAFT = 'habitos.syncDraft';
-function syncDraft() { try { return JSON.parse(localStorage.getItem(SYNC_DRAFT)) || {}; } catch (e) { return {}; } }
+function syncCfg() { return sync.cfg(); }
+function syncOn() { return sync.isOn(); }
 function clearSyncDraft() { try { localStorage.removeItem(SYNC_DRAFT); } catch (e) {} }
-document.addEventListener('input', (e) => {
-  const id = e.target && e.target.id;
-  if (id !== 'syncUrl' && id !== 'syncKeyIn') return;
-  const d = syncDraft();
-  d[id === 'syncUrl' ? 'url' : 'key'] = e.target.value;
-  try { localStorage.setItem(SYNC_DRAFT, JSON.stringify(d)); } catch (err) {}
-});
-let syncState = { busy: false, msg: '', ok: null }, syncAgain = false, syncTimer = null;
-function fmtStamp(ms) { if (!ms) return ''; const d = new Date(ms); return d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' }) + ', ' + d.toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' }); }
-function setSync(busy, msg, ok) {
-  syncState = { busy, msg, ok };
-  const el = document.getElementById('syncMsg');
-  if (el) { el.textContent = msg; el.className = 'msg ' + (ok === false ? 'bad' : ok ? 'good' : ''); }
-}
-function markDirty() {
-  if (!syncOn()) return;
-  const c = syncCfg(); if (!c.dirty) { c.dirty = true; setSyncCfg(c); }
-  clearTimeout(syncTimer); syncTimer = setTimeout(() => syncNow(false), 3000);
-}
-// JSON con llaves ordenadas, para comparar dos versiones sin importar el orden.
-function canon(x) {
-  if (Array.isArray(x)) return '[' + x.map(canon).join(',') + ']';
-  if (x && typeof x === 'object') return '{' + Object.keys(x).sort().map((k) => JSON.stringify(k) + ':' + canon(x[k])).join(',') + '}';
-  return JSON.stringify(x === undefined ? null : x);
-}
+let syncState = { busy: false, msg: '', ok: null };
+function fmtStamp(ms) { return DriveSync.formatDate(ms); }
+function markDirty() { sync.markDirty(); }
+const canon = DriveSync.canon;
 const bodyOf = (s) => canon({ habits: s.habits, logs: s.logs, accepted: s.accepted, stamps: s.stamps, deleted: s.deleted, orderAt: s.orderAt, meta: s.meta });
-
 // Junta dos versiones dato por dato: en cada casilla (día + hábito) gana el cambio más reciente.
 // Así nunca se pisa lo que marcaste en el iPhone con lo de la compu, ni al revés.
 function mergeStates(a, b) {
@@ -1166,109 +1143,53 @@ function weeklySummary() {
   const dias = rangeDays(s7, end).map((d) => { const x = dayStat(d); return { fecha: d, hechos: x.done, deTotal: x.total }; });
   return { generado: new Date().toISOString(), periodo: `${s7} a ${end} (sin contar hoy)`, dias, habitos };
 }
-
-async function syncCall(payload) {
-  const c = syncCfg();
-  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const tm = setTimeout(() => { if (ctl) ctl.abort(); }, 25000);
-  try {
-    const r = await fetch(c.url, { method: 'POST', body: JSON.stringify(Object.assign({ key: c.key }, payload)), redirect: 'follow', signal: ctl ? ctl.signal : undefined });
-    const txt = await r.text();
-    try { return JSON.parse(txt); } catch (e) { const err = new Error('notjson'); err.notJson = true; throw err; }
-  } finally { clearTimeout(tm); }
-}
-const SYNC_ERR = {
-  bad_key: 'La clave no coincide con la de tu script. Revísala en Respaldo.',
-  no_key_set: 'A tu script le falta la clave. Ejecuta crearClave en script.google.com.',
-};
 function canRender() {
   const a = document.activeElement;
   return !$('#habitDialog').open && !$('#confirmDlg').open && !(a && a.tagName === 'INPUT');
 }
-async function syncNow(manual) {
-  if (!syncOn()) return false;
-  if (syncState.busy) { syncAgain = true; return false; }
-  clearTimeout(syncTimer);
-  setSync(true, 'Sincronizando con tu Drive…', null);
-  try {
-    for (let i = 0; i < 4; i++) {
-      const g = await syncCall({ action: 'get' });
-      if (!g.ok) { const m = SYNC_ERR[g.error] || 'Tu script respondió con un error. Revisa que el código sea el de esta app.'; setSync(false, m, false); if (manual) toast(m); return false; }
-      const remote = g.data ? normalize(g.data) : null, rAt = (g.data && g.data.savedAt) || 0;
-      const before = bodyOf(state), merged = remote ? mergeStates(state, remote) : state;
-      if (bodyOf(merged) !== before) {
-        state = merged; writeLocal();
-        if (canRender()) render();
-      }
-      const c = syncCfg();
-      if (remote && bodyOf(remote) === bodyOf(state)) {
-        c.base = rAt; c.dirty = false; c.last = now(); setSyncCfg(c);
-        setSync(false, 'Todo al día con tu Drive (' + fmtStamp(c.last) + ').', true);
-        return true;
-      }
-      const savedAt = now();
-      const data = { ...JSON.parse(JSON.stringify(state)), savedAt, app: 'habitos', resumenParaClaude: weeklySummary() };
-      const p = await syncCall({ action: 'put', data, savedAt, base: rAt });
-      if (p.ok) {
-        const c2 = syncCfg(); c2.base = savedAt; c2.dirty = false; c2.last = now(); setSyncCfg(c2);
-        setSync(false, 'Guardado en tu Drive (' + fmtStamp(c2.last) + ').', true);
-        return true;
-      }
-      if (!p.conflict) { const m = SYNC_ERR[p.error] || 'Tu script no pudo guardar. Intenta de nuevo en un momento.'; setSync(false, m, false); if (manual) toast(m); return false; }
-      // Otro dispositivo guardó justo ahora: vuelve a leer y junta.
-    }
-    setSync(false, 'Tu Drive cambió varias veces seguidas. Intenta de nuevo en un momento.', false);
-    return false;
-  } catch (e) {
-    const m = e && e.notJson
-      ? 'Google no dejó entrar a la app. Revisa que la implementación diga "Cualquier persona" en quién tiene acceso.'
-      : (navigator.onLine === false || !manual
-        ? 'Sin conexión con tu Drive. Tus cambios están guardados aquí y se suben solos cuando haya señal.'
-        : 'No pude conectar con tu Drive. Tus cambios siguen guardados aquí; intenta de nuevo en un momento.');
-    setSync(false, m, false); if (manual) toast(m);
-    return false;
-  } finally {
-    syncState.busy = false;
-    if (syncAgain) { syncAgain = false; setTimeout(() => syncNow(false), 500); }
-  }
-}
+const sync = DriveSync.create({
+  cfgKey: SYNC_KEY,
+  draftKey: SYNC_DRAFT,
+  mode: 'savedAt',
+  urlInputId: 'syncUrl',
+  keyInputId: 'syncKeyIn',
+  minKeyLength: 16,
+  autoDelay: 3000,
+  getLocal: () => state,
+  setLocal: (datos) => { state = normalize(datos) || state; writeLocal(); if (canRender()) render(); },
+  merge: (local, remoto) => mergeStates(local, normalize(remoto)),
+  body: (d) => bodyOf(normalize(d) || d),
+  prepare: (d) => Object.assign(d, { app: 'habitos', resumenParaClaude: weeklySummary() }),
+  onStatus: (s) => {
+    syncState = { busy: s.busy, msg: s.msg, ok: s.ok };
+    const el = document.getElementById('syncMsg');
+    if (el) { el.textContent = s.msg; el.className = 'msg ' + (s.ok === false ? 'bad' : s.ok ? 'good' : ''); }
+  },
+  toast,
+  messages: { bad_key: 'La clave no coincide con la de tu script. Revísala en Respaldo.' },
+});
+function syncNow(manual) { return sync.syncNow(manual); }
 async function syncConnect() {
-  const url = ($('#syncUrl').value || '').trim(), key = ($('#syncKeyIn').value || '').trim();
-  if (!SYNC_URL_RE.test(url)) { toast('La URL debe empezar con https://script.google.com/macros/s/ y terminar en /exec'); return; }
-  if (key.length < 16) { toast('Pega la clave completa que te dio crearClave'); return; }
-  const old = syncCfg();
-  setSyncCfg({ url, key, base: old.url === url ? old.base || 0 : 0, dirty: true });
-  clearSyncDraft();
+  const r = await sync.connect($('#syncUrl').value, $('#syncKeyIn').value);
+  if (r.ok) toast('Drive conectado');
+  else if (!sync.isOn() && r.message) toast(r.message);
   render();
-  const ok = await syncNow(true);
-  if (ok) { toast('Drive conectado'); render(); }
 }
 function syncForget() {
   if (!confirm('¿Desconectar este dispositivo de tu Drive? Tus hábitos se quedan aquí y en tu Drive.')) return;
-  const c = syncCfg();
-  if (c.dirty && !confirm('Hay cambios de este dispositivo que todavía no suben a tu Drive. ¿Desconectar de todos modos?')) return;
+  if (syncCfg().dirty && !confirm('Hay cambios de este dispositivo que todavía no suben a tu Drive. ¿Desconectar de todos modos?')) return;
+  sync.forget();
   try { localStorage.removeItem(SYNC_KEY); } catch (e) {}
-  clearSyncDraft();
-  setSync(false, '', null); render(); toast('Desconectado');
+  syncState = { busy: false, msg: '', ok: null }; render(); toast('Desconectado');
 }
 async function saveClose() {
   const ok = await syncNow(true);
   if (ok) { ui.closed = true; render(); }
 }
 async function copyScript() {
-  try { await navigator.clipboard.writeText(GS_CODE); toast('Código copiado'); }
-  catch (e) {
-    const ta = document.createElement('textarea'); ta.value = GS_CODE; document.body.appendChild(ta); ta.select();
-    try { document.execCommand('copy'); toast('Código copiado'); } catch (err) { toast('No se pudo copiar; usa el archivo sync-apps-script.gs'); }
-    ta.remove();
-  }
+  toast((await DriveSync.copyScript('sync-apps-script.gs')) ? 'Código copiado' : 'No se pudo copiar; abre el archivo sync-apps-script.gs en tu repo');
 }
-window.addEventListener('online', () => { if (syncOn()) syncNow(false); });
-document.addEventListener('visibilitychange', () => {
-  if (!syncOn()) return;
-  if (document.hidden) { if (syncCfg().dirty) syncNow(false); }
-  else if (now() - (syncCfg().last || 0) > 20000) syncNow(false);
-});
+sync.watch({ onVisibleAfter: 20000 });
 
 /* ---------- Eventos ---------- */
 document.addEventListener('click', (e) => {
