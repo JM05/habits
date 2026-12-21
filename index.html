@@ -849,7 +849,7 @@ function renderHabitos() {
 }
 
 function renderRespaldo() {
-  const lb = state.meta.lastBackup, c = syncCfg(), on = syncOn();
+  const lb = state.meta.lastBackup, c = syncCfg(), on = syncOn(), d = syncDraft();
   const dot = on ? (syncState.ok === false ? 'bad' : 'on') : '';
   const msg = `<p class="msg ${syncState.ok === false ? 'bad' : syncState.ok ? 'good' : ''}" id="syncMsg">${esc(syncState.msg || (on ? (c.last ? 'Última sincronización: ' + fmtStamp(c.last) + '.' : 'Conectado.') : ''))}</p>`;
   const driveCard = on
@@ -864,9 +864,9 @@ function renderRespaldo() {
         <div class="kv"><span>Google Drive</span><b><i class="dot"></i>Sin conectar</b></div>
         <p class="hint" style="font-size:14px">Conecta tu Drive para tener los mismos hábitos en tu iPhone y en tu compu, con respaldo automático todos los días.</p>
         <label for="syncUrl">URL de tu script</label>
-        <input id="syncUrl" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(c.url || '')}">
+        <input id="syncUrl" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(d.url != null ? d.url : c.url || '')}">
         <label for="syncKeyIn">Clave</label>
-        <input id="syncKeyIn" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="La que te dio crearClave" value="${esc(c.key || '')}">
+        <input id="syncKeyIn" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="La que te dio crearClave" value="${esc(d.key != null ? d.key : c.key || '')}">
         ${msg}
         <button class="btn" data-a="syncConnect">Conectar mi Drive</button>
         <button class="btn ghost" data-a="copyScript">Copiar el código del script</button>
@@ -966,6 +966,7 @@ function wipe() {
     : 'Esto borra todos tus hábitos e historial de este dispositivo. Si no tienes respaldo, no se pueden recuperar.\n\nEscribe BORRAR para confirmar.');
   if (r === null || r.trim().toUpperCase() !== 'BORRAR') return;
   try { localStorage.removeItem(SYNC_KEY); } catch (e) {}
+  clearSyncDraft();
   syncState = { busy: false, msg: '', ok: null };
   state = blank(); writeLocal(); ui.tab = 'hoy'; render(); toast('Datos borrados de este dispositivo');
 }
@@ -1075,6 +1076,18 @@ const GS_CODE = "/**\n * Respaldo en Google Drive para tu app \"Hábitos\".\n * 
 function syncCfg() { try { return JSON.parse(localStorage.getItem(SYNC_KEY)) || {}; } catch (e) { return {}; } }
 function setSyncCfg(c) { try { localStorage.setItem(SYNC_KEY, JSON.stringify(c)); } catch (e) {} }
 function syncOn() { const c = syncCfg(); return !!(c.url && c.key); }
+// Lo que vas pegando en URL y clave se guarda aparte mientras conectas, para que no se borre
+// si sales a copiar el otro dato y la pantalla se vuelve a dibujar al regresar.
+const SYNC_DRAFT = 'habitos.syncDraft';
+function syncDraft() { try { return JSON.parse(localStorage.getItem(SYNC_DRAFT)) || {}; } catch (e) { return {}; } }
+function clearSyncDraft() { try { localStorage.removeItem(SYNC_DRAFT); } catch (e) {} }
+document.addEventListener('input', (e) => {
+  const id = e.target && e.target.id;
+  if (id !== 'syncUrl' && id !== 'syncKeyIn') return;
+  const d = syncDraft();
+  d[id === 'syncUrl' ? 'url' : 'key'] = e.target.value;
+  try { localStorage.setItem(SYNC_DRAFT, JSON.stringify(d)); } catch (err) {}
+});
 let syncState = { busy: false, msg: '', ok: null }, syncAgain = false, syncTimer = null;
 function fmtStamp(ms) { if (!ms) return ''; const d = new Date(ms); return d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' }) + ', ' + d.toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' }); }
 function setSync(busy, msg, ok) {
@@ -1225,6 +1238,7 @@ async function syncConnect() {
   if (key.length < 16) { toast('Pega la clave completa que te dio crearClave'); return; }
   const old = syncCfg();
   setSyncCfg({ url, key, base: old.url === url ? old.base || 0 : 0, dirty: true });
+  clearSyncDraft();
   render();
   const ok = await syncNow(true);
   if (ok) { toast('Drive conectado'); render(); }
@@ -1234,6 +1248,7 @@ function syncForget() {
   const c = syncCfg();
   if (c.dirty && !confirm('Hay cambios de este dispositivo que todavía no suben a tu Drive. ¿Desconectar de todos modos?')) return;
   try { localStorage.removeItem(SYNC_KEY); } catch (e) {}
+  clearSyncDraft();
   setSync(false, '', null); render(); toast('Desconectado');
 }
 async function saveClose() {
