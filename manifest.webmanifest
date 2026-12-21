@@ -1,7 +1,7 @@
 {
   "name": "Hábitos",
   "short_name": "Hábitos",
-  "description": "Tracker de hábitos personal, con datos guardados solo en tu dispositivo.",
+  "description": "Tracker de hábitos personal, con respaldo opcional en tu Google Drive.",
   "lang": "es",
   "start_url": "./",
   "scope": "./",
